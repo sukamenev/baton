@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const version = "0.3.22"
+const version = "0.4.0"
 
 func isKnownAgent(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -58,7 +58,7 @@ func main() {
 	}
 
 	switch cmd {
-	case "load", "pull", "apply", "import", "resume", "continue":
+	case "load", "pull", "apply", "import":
 		// --force: load a session that worked in another existing folder.
 		args := os.Args[:2]
 		for _, a := range os.Args[2:] {
@@ -281,13 +281,9 @@ func printUsage() {
 	fmt.Printf(`baton %s — Zero-dependency CLI & Skill for lossless session handoff across AI coding agents (claude, codex, agy, pi, opencode, cursor, kimi, kiro)
 
 Usage:
-  baton resume <name|#>             Continue a session from its latest point in any agent: resume it natively
-                                    if it went on in this agent, otherwise load it (add --load to always load)
-                                    load, import, and resume refuse a session that worked in another existing
-                                    folder; add --force to load it in the current folder anyway
-  baton save [name]                 Save the current session into baton's local store (default: the name it was
-                                    loaded or saved as, else its name in the agent, else the folder name);
-                                    the session saved under that name before is kept as <name>.<date>
+  baton resume [name|#|id]          List recent agent sessions or show the native command for a local session
+  baton save [name]                 Save the current session into baton's local store under its agent title
+                                    or folder name by default. Load the snapshot with baton load <name>
   baton push [name]                 Pack (tar.gz), encrypt (AES-256-GCM), and upload the current session + uncommitted files
                                     save and push in Codex: --summary <file> takes the agent's recap of a
                                     compaction whose summary is encrypted
@@ -296,6 +292,7 @@ Usage:
   baton import [#|name|id] [as <name>] [--no-load] [--days N]
                                     List raw sessions of all agents, or import one into baton's store and load it
                                     Search by name over the last %d days by default, or by ID at any age
+                                    Use --force with load or import to load in a different existing folder
   baton rm <name|#>                 Delete one saved session from baton's store (# as shown by baton list)
   baton clear                       Delete all locally saved sessions and temporary handoff files in baton
   baton hist <session> [N | from to | --grep text]

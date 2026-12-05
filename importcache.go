@@ -20,7 +20,7 @@ type importMeta struct {
 	// with no messages at all (the agent was opened and closed).
 	Stub bool `json:"stub"`
 	// Prompts counts the prompts the user typed (see countTypedPrompts):
-	// `baton resume` compares it to tell whether work went on in a session.
+	// A saved snapshot uses it to check whether its source session continued.
 	Prompts int `json:"prompts"`
 	Version int `json:"v,omitempty"`
 }

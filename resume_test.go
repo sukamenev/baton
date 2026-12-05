@@ -49,8 +49,9 @@ func TestLoadRefusesAnotherFolder(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cd '"+proj+"' && ") || !strings.Contains(err.Error(), "baton load proj --force") {
 		t.Fatalf("expected a refusal with cd and --force, got %v", err)
 	}
-	if _, err := resumeSession([]string{"proj"}); err == nil || !strings.Contains(err.Error(), "baton resume proj --force") {
-		t.Fatalf("resume must refuse too, got %v", err)
+	if report, err := resumeSession([]string{"proj"}); err != nil ||
+		!strings.Contains(report, "`baton load proj`") || strings.Contains(report, "BATON SESSION HANDOFF") {
+		t.Fatalf("resume must only suggest the snapshot: %v\n%s", err, report)
 	}
 
 	// The same folder through a symlink is the same folder.
@@ -225,85 +226,60 @@ func TestSnapshotFromNewerBaton(t *testing.T) {
 	}
 }
 
-func TestResumeFollowsTheLatestPoint(t *testing.T) {
+func TestResumeChoosesNativeSessionBeforeSnapshot(t *testing.T) {
 	tmp := isolateAgents(t)
-	t.Setenv("BATON_NO_ATTACH", "")
 	t.Setenv("CLAUDECODE", "1")
-	projects := filepath.Join(tmp, "claude", "projects", "-work-proj")
-	const idA = "aaaaaaaa-1111-4111-8111-111111111111"
-	const idR = "bbbbbbbb-2222-4222-8222-222222222222"
-	const idR2 = "dddddddd-4444-4444-8444-444444444444"
-	const idC = "cccccccc-3333-4333-8333-333333333333"
+	project := filepath.Join(tmp, "work proj")
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	const idClaude = "aaaaaaaa-1111-4111-8111-111111111111"
+	const idCodex = "bbbbbbbb-2222-4222-8222-222222222222"
+	const idImported = "cccccccc-3333-4333-8333-333333333333"
 	now := time.Now()
-
-	// Claude session A is saved as "proj".
-	pathA := filepath.Join(projects, idA+".jsonl")
-	writeLines(t, pathA, now.Add(-time.Hour), claudeUser("Fix the parser"))
-	psA, err := parseSessionFile("claude", pathA, now.Add(-time.Hour))
+	writeLines(t, filepath.Join(tmp, "claude", "projects", "-work-proj", idClaude+".jsonl"), now.AddDate(0, 0, -80),
+		claudeUser("Fix the parser"), `{"type":"custom-title","customTitle":"proj"}`)
+	writeLines(t, filepath.Join(tmp, "codex", "sessions", "rollout-fixture-"+idCodex+".jsonl"), now.AddDate(0, 0, -75),
+		codexRow("session_meta", map[string]any{"cwd": project}),
+		codexRow("response_item", codexMessage("user", "Add tests")))
+	writeLines(t, filepath.Join(tmp, "codex", "session_index.jsonl"), now,
+		`{"id":"`+idCodex+`","thread_name":"proj"}`)
+	snap := &ParsedSession{Agent: "codex", SessionID: "codex-" + idImported, CWD: project,
+		CompactSummary: "Prepared Codex recap"}
+	path, _, err := saveSessionToBatonStore(snap, "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := saveSessionToBatonStore(psA, "proj"); err != nil {
+	original, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
+	writeLines(t, filepath.Join(batonConfigDir(), "imported", "codex-"+idImported+".baton.json"), now,
+		`{"agent":"codex","session_id":"codex-`+idImported+`","title":"Imported snapshot","compact_summary":"Remote recap"}`)
 
-	// A new Claude session R resumes it: the saved copy is the latest point.
-	pathR := filepath.Join(projects, idR+".jsonl")
-	writeLines(t, pathR, now, claudeUser("Resume session proj using baton"))
-	t.Setenv("CLAUDE_CODE_SESSION_ID", idR)
-	// A was saved in this agent and nothing was typed there since: resume natively.
-	r, err := resumeSession([]string{"proj"})
-	if err != nil || !strings.Contains(r, "/resume "+idA) || strings.Contains(r, "BATON SESSION HANDOFF") {
-		t.Fatalf("expected a native resume hint for A: %v\n%s", err, r)
+	for _, query := range []string{"PROJ", idCodex[:8], "1"} {
+		report, err := resumeSession([]string{query})
+		if err != nil || !strings.Contains(report, "cd "+shellPath(project)+" && codex resume "+idCodex) ||
+			strings.Contains(report, "Prepared Codex recap") || strings.Contains(report, "BATON SESSION HANDOFF") {
+			t.Fatalf("resume %q must show only the native command: %v\n%s", query, err, report)
+		}
 	}
-	r, err = resumeSession([]string{"proj", "--load"})
-	if err != nil || !strings.Contains(r, "Fix the parser") || !strings.Contains(r, "now named **proj**") {
-		t.Fatalf("expected the saved copy to load and R to be named: %v\n%s", err, r)
+	if report, err := resumeSession(nil); err != nil || !strings.Contains(report, shortSessionID(idCodex)) ||
+		strings.Contains(report, shortSessionID(idImported)) || strings.Contains(report, "Imported snapshot") {
+		t.Fatalf("resume list must contain agent sessions: %v\n%s", err, report)
 	}
-	if data, _ := os.ReadFile(pathR); !strings.Contains(string(data), `"customTitle":"proj"`) {
-		t.Fatalf("R must get a Claude custom title: %s", data)
+	if report, err := resumeSession([]string{idImported[:8]}); err != nil ||
+		!strings.Contains(report, "No local agent session matched") || strings.Contains(report, "baton load") {
+		t.Fatalf("resume must exclude snapshot IDs: %v\n%s", err, report)
 	}
-	psR, _ := parseSessionFile("claude", pathR, now)
-	if n := defaultSaveName(psR); n != "proj" {
-		t.Fatalf("baton save without a name in R must reuse proj, got %q", n)
+	if _, err := resumeSession([]string{"proj", "--load"}); err == nil || !strings.Contains(err.Error(), "baton load <name>") {
+		t.Fatalf("legacy load flag should explain the replacement: %v", err)
 	}
-
-	// Work goes on in R without saving; a Codex session resumes proj and gets R.
-	appendLines(t, pathR, now.Add(10*time.Minute), claudeUser("Add tests"))
-	t.Setenv("CLAUDECODE", "")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", idC)
-	pathC := filepath.Join(tmp, "codex", "sessions", "2026", "11", "09", "rollout-2026-11-09T10-00-00-"+idC+".jsonl")
-	writeLines(t, pathC, now.Add(11*time.Minute),
-		`{"type":"session_meta","payload":{"id":"`+idC+`","cwd":"/work/proj"}}`,
-		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Resume session proj using baton"}]}}`)
-	r, err = resumeSession([]string{"proj"})
-	if err != nil || !strings.Contains(r, "Add tests") || !strings.Contains(r, "previous copy kept as **proj.") {
-		t.Fatalf("expected R to be imported as proj: %v\n%s", err, r)
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(original) || len(savedVersionNames("proj")) != 0 {
+		t.Fatalf("resume changed the saved snapshot: %v", err)
 	}
-	if data, _ := os.ReadFile(filepath.Join(tmp, "codex", "session_index.jsonl")); !strings.Contains(string(data), `"thread_name":"proj"`) {
-		t.Fatalf("the Codex session must be named proj: %s", data)
-	}
-
-	// R goes on again; from another Claude session it is resumed natively.
-	appendLines(t, pathR, now.Add(20*time.Minute), claudeUser("Polish docs"))
-	t.Setenv("CODEX_THREAD_ID", "")
-	t.Setenv("CLAUDECODE", "1")
-	pathR2 := filepath.Join(projects, idR2+".jsonl")
-	writeLines(t, pathR2, now.Add(21*time.Minute), claudeUser("Resume session proj using baton"))
-	t.Setenv("CLAUDE_CODE_SESSION_ID", idR2)
-	r, err = resumeSession([]string{"proj"})
-	if err != nil || !strings.Contains(r, "/resume "+idR) || !strings.Contains(r, "claude --resume "+idR) || strings.Contains(r, "Polish docs") {
-		t.Fatalf("expected a native resume hint for R: %v\n%s", err, r)
-	}
-	r, err = resumeSession([]string{"proj", "--load"})
-	if err != nil || !strings.Contains(r, "Polish docs") {
-		t.Fatalf("--load must load R through baton: %v\n%s", err, r)
-	}
-
-	// Unknown names show the saved list.
-	if r, err := resumeSession([]string{"nope"}); err != nil || !strings.Contains(r, "No saved or agent session is named") {
-		t.Fatalf("unknown name: %v %s", err, r)
+	if report, err := loadSessionContext("", "proj"); err != nil || !strings.Contains(report, "Prepared Codex recap") {
+		t.Fatalf("load must read the saved snapshot: %v\n%s", err, report)
 	}
 }
 
@@ -358,8 +334,8 @@ func TestRenamedSessionIgnoresLegacyNames(t *testing.T) {
 		t.Fatalf("current import name did not match: %+v, %v", c, err)
 	}
 	if report, err := resumeSession([]string{oldName}); err != nil ||
-		!strings.Contains(report, "Original CUDA task") || strings.Contains(report, id) {
-		t.Fatalf("old name must resolve to its snapshot: %v\n%s", err, report)
+		!strings.Contains(report, "`baton load CUDA_mega_ship`") || strings.Contains(report, "Original CUDA task") || strings.Contains(report, id) {
+		t.Fatalf("old name must only suggest its snapshot: %v\n%s", err, report)
 	}
 	t.Setenv("CODEX_THREAD_ID", id)
 	if report, err := nameSession(""); err != nil || !strings.Contains(report, "**lottery**") {

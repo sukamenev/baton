@@ -30,8 +30,11 @@ type importAgentSearch struct {
 
 // Each worker enumerates and sorts its sessions once, then retains its place
 // between requests. Closing the request channels stops all workers.
-func startImportSearch(query string) ([]importAgentSearch, func()) {
-	agents := []string{"claude", "codex", "agy", "pi", "opencode", "cursor", "kimi", "kiro", "imported"}
+func startImportSearch(query string, includeImported bool) ([]importAgentSearch, func()) {
+	agents := []string{"claude", "codex", "agy", "pi", "opencode", "cursor", "kimi", "kiro"}
+	if includeImported {
+		agents = append(agents, "imported")
+	}
 	workers := make([]importAgentSearch, 0, len(agents))
 	var wg sync.WaitGroup
 	for _, agent := range agents {
@@ -52,7 +55,7 @@ func startImportSearch(query string) ([]importAgentSearch, func()) {
 }
 
 func searchImportAgent(agent string, w importAgentSearch, query string) {
-	candidates := collectSessions(agent, "", true)
+	candidates := collectSessions(agent, "", true, agent == "imported")
 	pending := candidates[:0]
 	for _, c := range candidates {
 		if !isCallerOwnSession(c.Path) {
@@ -116,20 +119,34 @@ func sortImportMatches(candidates []SessionCandidate) {
 }
 
 func lookupImport(query string, days int, now time.Time) (SessionCandidate, *ParsedSession, error) {
-	workers, stop := startImportSearch(query)
+	var parsed *ParsedSession
+	c, err := lookupSession(query, now, now.UTC().AddDate(0, 0, -days), true, func(c SessionCandidate) (bool, error) {
+		var err error
+		parsed, err = parseImportMatch(c)
+		return parsed != nil, err
+	})
+	return c, parsed, err
+}
+
+// lookupSession checks IDs first, then exact titles by week. A zero cutoff
+// searches the entire catalog. Import can reject candidates that lack context.
+func lookupSession(query string, now, cutoff time.Time, includeImported bool, accept func(SessionCandidate) (bool, error)) (SessionCandidate, error) {
+	workers, stop := startImportSearch(query, includeImported)
 	defer stop()
 
 	ids, next := collectImportReplies(workers)
 	if len(ids) != 0 {
 		if len(ids) > 1 {
-			return SessionCandidate{}, nil, fmt.Errorf("session ID %q matches %d sessions; use a longer ID", query, len(ids))
+			return SessionCandidate{}, fmt.Errorf("session ID %q matches %d sessions; use a longer ID", query, len(ids))
 		}
-		ps, err := parseImportMatch(ids[0])
-		return ids[0], ps, err
+		if accept == nil {
+			return ids[0], nil
+		}
+		_, err := accept(ids[0])
+		return ids[0], err
 	}
 
 	now = now.UTC()
-	cutoff := now.AddDate(0, 0, -days)
 	for !next.IsZero() && !next.Before(cutoff) {
 		// Jump straight to the next populated week if there is a gap.
 		seconds := now.Unix() - next.Unix()
@@ -147,13 +164,15 @@ func lookupImport(query string, days int, now time.Time) (SessionCandidate, *Par
 		var batch []SessionCandidate
 		batch, next = collectImportReplies(workers)
 		for _, c := range batch {
-			ps, err := parseImportMatch(c)
-			if ps != nil || err != nil {
-				return c, ps, err
+			if accept == nil {
+				return c, nil
+			}
+			if ok, err := accept(c); ok || err != nil {
+				return c, err
 			}
 		}
 	}
-	return SessionCandidate{}, nil, nil
+	return SessionCandidate{}, nil
 }
 
 func parseImportMatch(c SessionCandidate) (*ParsedSession, error) {

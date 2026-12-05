@@ -71,21 +71,18 @@ Talk to your agent in plain words and mention baton, or run `baton` commands dir
 2. Open the next agent in the same folder and ask:
 
    ```text
-   Resume session my_session using baton
+   Load session my_session using baton
    ```
 
-   In Claude Code you can also type `/baton resume my_session`.
+   You can also run `baton load my_session`.
 
-> **Start in the session's folder.** If the session worked in another folder on this computer, `load`, `resume`, and `import` refuse to load it and print `cd <folder> && <agent>` to restart there: relative paths, commands, and project rules belong to that folder. Add `--force` to load it in the current folder anyway.
+> **Start in the session's folder.** If the session worked in another folder on this computer, `load` and `import` refuse to load it and print `cd <folder> && <agent>` to restart there: relative paths, commands, and project rules belong to that folder. Add `--force` to load it in the current folder anyway.
 
 > **Start from a clean context.** If the agent already has a conversation going, start a new one first (`/clear` in Claude Code and agy, `/new` in Codex). Otherwise the loaded session lands on top of the old one.
 
 ### Forgot which agent you worked in last?
 
-`baton resume my_session` finds the latest point of the session, wherever it is:
-
-- the copy saved in baton, if nothing happened after it;
-- an agent session with the same current name where work continued, even without `baton save`. If that session belongs to the agent you are in, baton shows its native resume command (for example `/resume <id>` in Claude Code). Otherwise it imports that session and loads it.
+`baton resume my_session` finds the most recently active local agent session with that current name and prints its native resume command. It includes `cd` if the session is in another existing folder. You can also specify a session ID or run `baton resume` to get a numbered list of recent sessions. If the name only exists as a saved snapshot, Baton suggests `baton load my_session`.
 
 On load, baton can name the receiving session in Claude Code, Codex, and Kiro. Where a manual rename is needed, baton shows how to do it in the agent. A later `baton save` or `baton push` without a name uses the agent's current title. If you rename the session, use its new name to resume that conversation. A previous snapshot under the same name is kept as an older version when another session takes its place.
 
@@ -136,7 +133,7 @@ Local files that differ are kept as `.baton.bak`. baton also checks that the fol
 
 | Command | Description |
 |---|---|
-| `baton resume <name\|#>` | Continue a session from its latest point in any agent (`--load` always loads it here). |
+| `baton resume [name\|#\|id]` | List recent agent sessions or show the native command for a local session. |
 | `baton save [name]` | Save the current session under its agent title or folder name by default and print a prompt for the next agent. After encrypted Codex compaction, baton asks for a recap and a rerun with `--summary <file>`. `baton push` waits for the recap before sending. |
 | `baton load [name\|#\|id\|URL]` | Load a session saved in baton; without arguments, the most recently saved one. |
 | `baton list [--all] [agent] [query]` | List saved sessions, newest first; `--all` adds older versions. |

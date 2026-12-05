@@ -219,7 +219,7 @@ func nameReceivingSession(name string) string {
 	agent := detectCallerAgent()
 	switch agent {
 	case "claude", "codex", "kiro":
-		cur, ok := currentSessionCandidate(collectSessions(agent, "", true))
+		cur, ok := currentSessionCandidate(collectSessions(agent, "", true, false))
 		if ok && cur.Agent == agent && isCallerOwnSession(cur.Path) {
 			if note, handled := renameAgentSession(cur, name); handled {
 				if note != "" {
@@ -349,40 +349,6 @@ func defaultSaveName(ps *ParsedSession) string {
 
 // --- baton resume ---
 
-// latestAgentPoint looks for work under the agent's current title. A session
-// that only received a handoff is not a newer point of the work.
-func latestAgentPoint(name string, notBefore time.Time, snapshot *ParsedSession) (SessionCandidate, bool) {
-	cands := discoverSessions("all", "")
-	cur, hasCurrent := currentSessionCandidate(cands)
-	var matches []SessionCandidate
-	for _, c := range cands {
-		if !c.ModTime.After(notBefore) || strings.HasSuffix(c.Path, ".baton.json") ||
-			hasCurrent && c.Path == cur.Path || isCallerOwnSession(c.Path) {
-			continue
-		}
-		if c.Title = currentSessionTitle(c); strings.EqualFold(c.Title, name) {
-			matches = append(matches, c)
-		}
-	}
-	sortImportMatches(matches)
-	metas := measureSessions(matches)
-	for i, c := range matches {
-		m := metas[i]
-		if m.Stub || m.Prompts == 0 {
-			continue
-		}
-		if snapshot != nil && sessionIDForPath(c.Agent, c.Path) == snapshot.SessionID &&
-			snapshotUnchanged(snapshot, c, notBefore, m.Prompts) {
-			continue
-		}
-		if c.CWD == "" && !strings.Contains(c.Path, "::") {
-			_, c.CWD, _ = inspectSessionQuickMeta(c.Agent, c.Path)
-		}
-		return c, true
-	}
-	return SessionCandidate{}, false
-}
-
 // nativeResumeCommand is the terminal command that resumes a session in its
 // own agent by ID ("" if baton does not know it).
 func nativeResumeCommand(c SessionCandidate) string {
@@ -431,7 +397,7 @@ func nativeResumeHint(c SessionCandidate) string {
 		sb.WriteString(fmt.Sprintf("- exit this agent and run: `cd %s && %s`\n", shellShortPath(c.CWD), cmd))
 		return sb.String()
 	}
-	if c.Agent == "claude" {
+	if c.Agent == "claude" && detectCallerAgent() == "claude" {
 		sb.WriteString(fmt.Sprintf("- here: `/resume %s`\n", c.SessionID()))
 	}
 	sb.WriteString(fmt.Sprintf("- in a terminal: `%s`\n", cmd))
@@ -460,174 +426,55 @@ func shellShortPath(p string) string {
 	return shellPath(sp)
 }
 
-// handoffFromSavedFile loads a saved snapshot and names the receiving session.
-func handoffFromSavedFile(agent, path, name string) (string, error) {
-	parsed, err := parseSessionFile(agent, path, time.Now())
-	if err != nil {
-		return "", err
-	}
-	handoffDir, err := writeHandoffDirectory(parsed, nil)
-	if err != nil {
-		return "", err
-	}
-	if name == "" {
-		name = chainName(parsed)
-	}
-	return formatHandoffSummary(parsed, handoffDir, nil) + nameReceivingSession(name), nil
-}
-
-// resumeSession implements `baton resume <name|#|id> [--load]`: it continues
-// name from its latest point wherever that is. A saved copy is loaded unless an
-// agent session went on after it; such a session is resumed natively when it
-// belongs to the calling agent (or baton runs in a terminal), otherwise it is
-// imported under name (the old copy becomes an older version) and loaded.
-// --load always loads into the current conversation.
+// resumeSession finds a local agent session and shows how to open it natively.
 func resumeSession(args []string) (string, error) {
-	cleanupOldHandoffs()
-	forceLoad := false
-	var q []string
-	for _, a := range args {
-		if a == "--load" || a == "--here" {
-			forceLoad = true
-			continue
-		}
-		q = append(q, a)
-	}
-	query := strings.TrimSpace(strings.Join(q, " "))
-	saved := discoverSavedBatonSessions("all", "")
-	if query == "" {
-		return formatCandidateListReport("all", "", saved) + "\nResume one with `baton resume <name|#>`.\n", nil
-	}
-
-	name := query
-	if idx, ok := parseCandidateIndex(query, len(saved)); ok {
-		name = saved[idx].Title
-	}
-	var snap *SessionCandidate
-	for _, c := range savedSessions("all", "", true) {
-		if strings.EqualFold(c.Title, name) {
-			c := c
-			snap = &c
-			name = c.Title
-			break
+	for _, arg := range args {
+		switch arg {
+		case "--load", "--here", "--force", "-f":
+			return "", fmt.Errorf("use baton load <name> for a saved snapshot or baton import <name|id> for an agent session")
 		}
 	}
-	retry := "baton resume " + name
-	if snap != nil && snap.VersionOf != "" {
-		// An explicit older version: load exactly it.
-		if err := checkSessionFolder(snap.CWD, retry, nil); err != nil {
-			return "", err
+	query := strings.TrimSpace(strings.Join(args, " "))
+	var chosen SessionCandidate
+	if query == "" || isRecentSessionNumber(query) {
+		candidates := discoverRecentSessions(false)
+		idx, ok := parseCandidateIndex(query, len(candidates))
+		if !ok {
+			return formatResumeList(candidates), nil
 		}
-		return handoffFromSavedFile(snap.Agent, snap.Path, snap.VersionOf)
-	}
-
-	var notBefore time.Time
-	var snapshot *ParsedSession
-	if snap != nil {
-		notBefore = snap.ModTime
-		snapshot, _ = parseSessionFile(snap.Agent, snap.Path, snap.ModTime)
-	}
-	if point, ok := latestAgentPoint(name, notBefore, snapshot); ok {
-		where := fmt.Sprintf("**%s** went on in [%s] session %s at %s", name, point.Agent, shortSessionID(point.SessionID()), shortTime(point.ModTime))
-		if snap != nil {
-			where += ", after the copy saved at " + shortTime(snap.ModTime)
-		}
-		caller := detectCallerAgent()
-		if !forceLoad && (caller == "" || caller == point.Agent) {
-			return fmt.Sprintf("%s. Resume it natively, without loss:\n%sTo load it here through baton instead: `baton resume %s --load`\n",
-				where, nativeResumeHint(point), name), nil
-		}
-		ps, err := parseCandidate(point)
+		chosen = candidates[idx]
+	} else {
+		var err error
+		chosen, err = lookupSession(query, time.Now(), time.Time{}, false, nil)
 		if err != nil {
 			return "", err
 		}
-		if err := checkSessionFolder(ps.CWD, retry+" --load", nil); err != nil {
-			return "", err
-		}
-		before := savedVersionNames(name)
-		savePath, savedName, err := saveSessionToBatonStore(ps, name)
-		if err != nil {
-			return "", err
-		}
-		head := where + "; imported it as **" + savedName + "**"
-		if older := newVersionName(name, before); older != "" {
-			head += fmt.Sprintf(" (previous copy kept as **%s**)", older)
-		}
-		head += "."
-		body, err := handoffFromSavedFile(ps.Agent, savePath, savedName)
-		if err != nil {
-			return "", err
-		}
-		return head + "\n\n" + body, nil
 	}
-	if snap != nil {
-		if !forceLoad {
-			// The agent's own resume reaches the snapshot's point when work
-			// has not continued in its source session.
-			if origin, unchanged, ok := snapshotOrigin(snapshot, snap.ModTime); ok && unchanged {
-				caller := detectCallerAgent()
-				cur, curOK := currentSessionCandidate(discoverSessions("all", ""))
-				if curOK && sessionIDForPath(cur.Agent, cur.Path) == snapshot.SessionID {
-					return fmt.Sprintf("This conversation already is **%s**: nothing to load.\n", name), nil
-				}
-				if caller == "" || caller == origin.Agent {
-					return fmt.Sprintf("**%s** was saved from [%s] session %s at %s, and nothing was typed there since. Resume it natively, without loss:\n%sTo load the saved copy here through baton instead: `baton resume %s --load`\n",
-						name, origin.Agent, shortSessionID(origin.SessionID()), shortTime(snap.ModTime), nativeResumeHint(origin), name), nil
-				}
+	if chosen.Path == "" {
+		message := fmt.Sprintf("No local agent session matched %q by exact name or ID.", query)
+		for _, c := range savedSessions("all", "", true) {
+			if strings.EqualFold(c.Title, query) {
+				return message + " To load the saved snapshot, run " + markdownCodeSpan("baton load "+shellPath(c.Title)) + ".", nil
 			}
 		}
-		if err := checkSessionFolder(snap.CWD, retry, nil); err != nil {
-			return "", err
-		}
-		return handoffFromSavedFile(snap.Agent, snap.Path, name)
+		return message + " Run `baton resume` to list recent agent sessions.", nil
 	}
-
-	// No exact name: a saved session by ID or name fragment, then an agent session.
-	if parsed, err := findAndParseSession("all", query); err == nil {
-		if err := checkSessionFolder(parsed.CWD, "baton resume "+chainName(parsed), nil); err != nil {
-			return "", err
-		}
-		handoffDir, err := writeHandoffDirectory(parsed, nil)
-		if err != nil {
-			return "", err
-		}
-		return formatHandoffSummary(parsed, handoffDir, nil) + nameReceivingSession(chainName(parsed)), nil
+	if chosen.CWD == "" {
+		_, chosen.CWD, _ = inspectSessionQuickMeta(chosen.Agent, chosen.Path)
 	}
-	if c, ok := findRecentResumeCandidate(discoverImportCandidates(), query); ok {
-		ps, err := parseCandidate(c)
-		if err != nil {
-			return "", err
-		}
-		return importSelectedSession(c, ps, "", false)
-	}
-	report := formatCandidateListReport("all", query, saved)
-	return report + fmt.Sprintf("\nNo saved or agent session is named `%s`. `baton import` lists the agents' own sessions.\n", query), nil
+	return fmt.Sprintf("[%s] session %s · last active %s\n%s",
+		chosen.Agent, shortSessionID(chosen.SessionID()), shortTime(chosen.ModTime), nativeResumeHint(chosen)), nil
 }
 
-// resume also accepts a unique name fragment from the recent import list.
-func findRecentResumeCandidate(candidates []SessionCandidate, query string) (SessionCandidate, bool) {
-	if idx, ok := parseCandidateIndex(query, len(candidates)); ok {
-		return candidates[idx], true
+func formatResumeList(candidates []SessionCandidate) string {
+	if len(candidates) == 0 {
+		return "No local agent sessions found."
 	}
-	for _, c := range candidates {
-		if strings.EqualFold(c.Title, query) {
-			return c, true
-		}
-	}
-	if c, ok := findCandidateByID(candidates, query); ok {
-		return c, true
-	}
-	q := strings.ToLower(query)
-	var found []SessionCandidate
-	for _, c := range candidates {
-		if strings.Contains(strings.ToLower(c.Title), q) {
-			found = append(found, c)
-		}
-	}
-	if len(found) == 1 {
-		return found[0], true
-	}
-	return SessionCandidate{}, false
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# Agent Sessions Available for Native Resume (top %d, current folder first)\n\n", len(candidates))
+	writeCandidateRows(&sb, candidates)
+	sb.WriteString("\nRun `baton resume <name|#|id>` for the native resume command.")
+	return sb.String()
 }
 
 // promoteNewestVersion gives name back to its newest older version after the

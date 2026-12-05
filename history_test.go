@@ -181,7 +181,8 @@ func TestCodexSaveAsksForRecap(t *testing.T) {
 	}
 
 	msg, err := nameSession("mega")
-	if err != nil || !strings.Contains(msg, "baton save mega --summary ") || !strings.Contains(msg, "earlier recap") {
+	if err != nil || !strings.Contains(msg, "baton save mega --summary ") || !strings.Contains(msg, "earlier recap") ||
+		strings.Contains(msg, "baton load mega") {
 		t.Fatalf("expected a saved session and a recap request: %v\n%s", err, msg)
 	}
 	if ps := snapshot(); !ps.SummaryEncrypted || !strings.Contains(ps.CompactSummary, "summary is encrypted") {
@@ -193,7 +194,7 @@ func TestCodexSaveAsksForRecap(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg, err = nameSession("mega")
-	if err != nil || strings.Contains(msg, "--summary") {
+	if err != nil || strings.Contains(msg, "--summary") || !strings.Contains(msg, "`baton load mega`") {
 		t.Fatalf("no request once the recap is given: %v\n%s", err, msg)
 	}
 	if ps := snapshot(); ps.SummaryEncrypted || !strings.Contains(ps.CompactSummary, "Commit acebf2042c") {

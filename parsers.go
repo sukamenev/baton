@@ -837,8 +837,13 @@ func nameSession(name string) (string, error) {
 	if older := newVersionName(name, before); older != "" {
 		note = fmt.Sprintf("\n\nThe previous **%s** (another session) is kept as **%s**.", savedName, older)
 	}
-	return fmt.Sprintf("Saved session name: **%s**  \nFrom: %s%s\n\nTo continue in another agent, paste this prompt:\n  `Resume session %s using baton (if baton is not installed, install it from https://github.com/sukamenev/baton following INSTALL.md)`\nor run:\n  `/baton resume %s`",
-		savedName, sessionSourceLine(ps, " · "+formatSize(activeContextSize(ps.CompactSummary, ps.PostCompact))+" of context"), note, savedName, savedName) + recapNote, nil
+	header := fmt.Sprintf("Saved session name: **%s**  \nFrom: %s%s",
+		savedName, sessionSourceLine(ps, " · "+formatSize(activeContextSize(ps.CompactSummary, ps.PostCompact))+" of context"), note)
+	if ps.SummaryEncrypted && recapNote != "" {
+		return header + recapNote, nil
+	}
+	return header + fmt.Sprintf("\n\nTo load this snapshot in another agent, paste this prompt:\n  `Load session %s using baton (if baton is not installed, install it from https://github.com/sukamenev/baton following INSTALL.md)`\nor run:\n  %s",
+		savedName, markdownCodeSpan("baton load "+shellPath(savedName))) + recapNote, nil
 }
 
 // sessionSourceLine says which agent session baton took, so a wrong pick shows
@@ -860,6 +865,14 @@ func parseCandidateIndex(q string, total int) (int, bool) {
 		return 0, false
 	}
 	return idx - 1, true
+}
+
+func isRecentSessionNumber(query string) bool {
+	if _, ok := parseCandidateIndex(query, importListLimit); ok {
+		return true
+	}
+	_, err := strconv.Atoi(strings.TrimPrefix(query, "#"))
+	return err == nil && (strings.HasPrefix(query, "#") || len(query) < 4)
 }
 
 func formatCandidateListReport(agent, unmatchedQuery string, candidates []SessionCandidate) string {
@@ -969,14 +982,13 @@ func isCallerOwnSession(path string) bool {
 	return false
 }
 
-// discoverImportCandidates returns raw on-disk sessions of all agents for `baton import`,
-// skipping the caller's own running session and small "baton load" stub sessions
-// so that the numbering shown by `baton import` matches `baton import <#>`.
+// discoverRecentSessions lists recent sessions of all agents, skipping the
+// caller's own session and handoff stubs. Import also lists remote snapshots.
 // Each candidate gets its active context size; sizes and stub flags come from
 // a per-user cache when the log has not changed since it was last measured.
-func discoverImportCandidates() []SessionCandidate {
+func discoverRecentSessions(includeImported bool) []SessionCandidate {
 	var pending []SessionCandidate
-	for _, c := range discoverSessions("all", "") {
+	for _, c := range collectSessions("all", "", false, includeImported) {
 		if !isCallerOwnSession(c.Path) {
 			pending = append(pending, c)
 		}
@@ -1068,15 +1080,13 @@ func importSession(args []string) (string, error) {
 	}
 	cleanupOldHandoffs()
 	if query == "" || strings.EqualFold(query, "list") || query == "?" {
-		return formatImportListReport("", discoverImportCandidates()), nil
+		return formatImportListReport("", discoverRecentSessions(true)), nil
 	}
 
 	var chosen SessionCandidate
 	var ps *ParsedSession
-	_, listNumber := parseCandidateIndex(query, importListLimit)
-	_, numberErr := strconv.Atoi(strings.TrimPrefix(query, "#"))
-	if listNumber || numberErr == nil && (strings.HasPrefix(query, "#") || len(query) < 4) {
-		candidates := discoverImportCandidates()
+	if isRecentSessionNumber(query) {
+		candidates := discoverRecentSessions(true)
 		idx, ok := parseCandidateIndex(query, len(candidates))
 		if !ok {
 			return formatImportListReport(query, candidates), nil
@@ -1339,12 +1349,12 @@ func loadCodexThreadNames(codexRoot string) map[string]string {
 }
 
 func discoverSessions(agent, query string) []SessionCandidate {
-	return collectSessions(agent, query, false)
+	return collectSessions(agent, query, false, true)
 }
 
 // metadataOnly is used by targeted import. The lookup handles sorting and
 // reads titles stored in transcripts only as it reaches each week's sessions.
-func collectSessions(agent, query string, metadataOnly bool) []SessionCandidate {
+func collectSessions(agent, query string, metadataOnly, includeImported bool) []SessionCandidate {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	agent = strings.ToLower(strings.TrimSpace(agent))
@@ -1511,7 +1521,7 @@ func collectSessions(agent, query string, metadataOnly bool) []SessionCandidate 
 	}
 
 	// Include sessions imported from remote URLs via `baton load <URL>`
-	if agent == "all" || agent == "imported" || !metadataOnly {
+	if includeImported {
 		importDir := filepath.Join(batonConfigDir(), "imported")
 		importFiles, _ := filepath.Glob(filepath.Join(importDir, "*.baton.json"))
 		aliases := loadAliases()
