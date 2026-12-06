@@ -9,11 +9,11 @@ import (
 
 // A Codex session compacted on OpenAI's servers keeps its summary encrypted:
 // only OpenAI's model can read it, and it does, as part of its context. baton
-// knows when that is the case, so it asks the Codex agent running it to retell
-// its context into a file and to rerun with --summary; the recap becomes the
-// summary. `baton save` saves the readable stand-in first (the user's kept
-// messages and the conversation before the compaction) and asks in its output;
-// `baton push` sends nothing until it has the recap, so only one link goes out.
+// knows when that is the case, so it asks the Codex agent running it to write
+// a recap of the work before the last compaction and rerun with --summary.
+// The recap becomes the summary. `baton save` saves the readable stand-in first
+// (the user's kept messages and the conversation before the compaction).
+// `baton push` waits for the recap before sending.
 // A session imported from another agent cannot be asked.
 
 // recapFile is the recap the agent wrote (`--summary <file>`).
@@ -42,13 +42,8 @@ func recapPath(ps *ParsedSession) string {
 }
 
 // recapRequest is what the agent is asked to write.
-const recapRequest = `a detailed recap of this whole session:
-- the goals and the user's instructions and preferences;
-- what was done, the decisions made and why;
-- files changed, commands and checks run and their results;
-- commits, builds, deployments, with exact names, paths, versions, and hashes;
-- what is unconfirmed or still to do, and the last state of the work.
-Include details from before the compaction. If your context holds an earlier recap, carry its facts (paths, hashes, decisions) over in full. Write in the language of the conversation; leave out secrets.`
+const recapRequest = `a chronological recap covering everything you know about the work before the last compaction.
+Preserve exact details such as paths, versions, and hashes. If you're unsure whether an important fact came before or after that compaction, include it. Write in the language of the conversation and leave out secrets.`
 
 // applyRecap puts the agent's recap in place of an unreadable compaction
 // summary. It returns a note for the output: that the recap was not needed, or,

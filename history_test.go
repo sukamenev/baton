@@ -31,7 +31,7 @@ func writeCompactedCodexSession(t *testing.T, tmp, cwd string) (string, string) 
 	writeLines(t, path, time.Now(),
 		codexRow("session_meta", map[string]any{"id": id, "cwd": cwd}),
 		codexRow("response_item", codexMessage("user", "Count the shovels per device")),
-		codexRow("response_item", map[string]any{"type": "function_call", "name": "exec_command", "arguments": `{"cmd":"go test ./..."}`}),
+		codexRow("response_item", map[string]any{"type": "local_shell_call", "arguments": `{"cmd":"go test ./..."}`}),
 		codexRow("response_item", map[string]any{"type": "function_call_output", "output": "ok shovel/accounting\n" + strings.Repeat("PASS line\n", 40) + "the rgox.sh build is fine"}),
 		codexRow("response_item", codexMessage("assistant", "Committed acebf2042c with two tests.")),
 		codexRow("compacted", map[string]any{"message": "", "replacement_history": []any{
@@ -56,7 +56,7 @@ func TestCodexServerCompaction(t *testing.T) {
 		t.Fatalf("compaction boundary: pre=%d post=%d all=%d", ps.PreCompactTurns, len(ps.PostCompact), len(ps.AllTurns))
 	}
 	for _, want := range []string{"summary is encrypted", "1. Count the shovels per device",
-		"### [Turn #4] assistant\nCommitted acebf2042c", "- [Turn #2] Call `exec_command`", "- [Turn #3] output: ok shovel/accounting …"} {
+		"### [Turn #4] assistant\nCommitted acebf2042c", "- [Turn #2] Call `local_shell_call`", "- [Turn #3] output: ok shovel/accounting …"} {
 		if !strings.Contains(ps.CompactSummary, want) {
 			t.Fatalf("summary misses %q:\n%s", want, ps.CompactSummary)
 		}
@@ -171,6 +171,7 @@ func TestCodexSaveAsksForRecap(t *testing.T) {
 	cwd, _ := os.Getwd()
 	_, _ = writeCompactedCodexSession(t, tmp, cwd)
 	t.Setenv("CODEX_THREAD_ID", "01a1c6b0-06c4-7300-a866-a023062ad02f")
+	t.Setenv("BATON_NO_ATTACH", "1")
 	t.Cleanup(func() { recapFile = "" })
 	snapshot := func() *ParsedSession {
 		ps, err := parseSessionFile("codex", filepath.Join(savedSessionsDir(), "mega.baton.json"), time.Now())
@@ -181,7 +182,7 @@ func TestCodexSaveAsksForRecap(t *testing.T) {
 	}
 
 	msg, err := nameSession("mega")
-	if err != nil || !strings.Contains(msg, "baton save mega --summary ") || !strings.Contains(msg, "earlier recap") ||
+	if err != nil || !strings.Contains(msg, "baton save mega --summary ") || !strings.Contains(msg, "work before the last compaction") ||
 		strings.Contains(msg, "baton load mega") {
 		t.Fatalf("expected a saved session and a recap request: %v\n%s", err, msg)
 	}
@@ -199,6 +200,23 @@ func TestCodexSaveAsksForRecap(t *testing.T) {
 	}
 	if ps := snapshot(); ps.SummaryEncrypted || !strings.Contains(ps.CompactSummary, "Commit acebf2042c") {
 		t.Fatalf("the recap must be the summary: %+v", ps.CompactSummary)
+	}
+	report, err := loadSessionContext("codex", "mega")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := report
+	for _, entry := range []string{
+		"Commit acebf2042c",
+		"What went into 0.9.5?",
+		"The accounting changes.",
+		"## Executed Commands",
+	} {
+		_, after, ok := strings.Cut(remaining, entry)
+		if !ok {
+			t.Fatalf("missing or out-of-order handoff entry %q:\n%s", entry, report)
+		}
+		remaining = after
 	}
 
 	// A recap for a session without an encrypted compaction is not used.

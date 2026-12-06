@@ -134,8 +134,8 @@ Local files that differ are kept as `.baton.bak`. baton also checks that the fol
 | Command | Description |
 |---|---|
 | `baton resume [name\|#\|id]` | List recent agent sessions or show the native command for a local session. |
-| `baton save [name]` | Save the current session under its agent title or folder name by default and print a prompt for the next agent. After encrypted Codex compaction, baton asks for a recap and a rerun with `--summary <file>`. `baton push` waits for the recap before sending. |
-| `baton load [name\|#\|id\|URL]` | Load a session saved in baton; without arguments, the most recently saved one. |
+| `baton save [name]` | Save the current session under its agent title or folder name by default and print a prompt for the next agent. If the latest Codex compaction summary is encrypted, baton asks for a recap of the work before that compaction and a rerun with `--summary <file>`. `baton push` waits for the recap before sending. |
+| `baton load [name\|#\|id\|URL]` | Load a session saved in baton. The handoff presents the compaction summary or recap first, followed by the conversation since that checkpoint. Without arguments, load the most recently saved snapshot. |
 | `baton list [--all] [agent] [query]` | List saved sessions, newest first; `--all` adds older versions. |
 | `baton import [#\|name\|id] [as name] [--no-load] [--days N]` | List recent sessions or import by list number, exact name, or ID. |
 | `baton push [name]` | Encrypt and upload the session with changed files; prints a link for `baton load`. |

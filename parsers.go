@@ -3466,6 +3466,24 @@ func formatHandoffSummary(ps *ParsedSession, handoffDir string, globalRules map[
 	sb.WriteString(fmt.Sprintf("- **Active context file**: `%s`\n", activeContextPath))
 	sb.WriteString(fmt.Sprintf("- **Earlier turns and full tool outputs**: `baton hist %s` lists the user's prompts by turn number; `baton hist %s <N>` prints turn N in full\n\n", ps.SessionID, ps.SessionID))
 
+	if ps.CompactSummary != "" {
+		sb.WriteString(fmt.Sprintf("## Latest Compaction Checkpoint (after %d turns):\n%s\n\n", ps.PreCompactTurns, ps.CompactSummary))
+	}
+
+	sb.WriteString("## Post-Compaction Dialogue (Active Context Turns):\n\n")
+	turns := ps.PostCompact
+	for _, t := range turns {
+		sb.WriteString(fmt.Sprintf("### [Turn #%d] %s", t.TurnID, t.Role))
+		if t.ToolName != "" {
+			sb.WriteString(fmt.Sprintf(" (`%s`)", t.ToolName))
+		}
+		body := t.Text
+		if t.RawOutput != "" {
+			body = t.RawOutput
+		}
+		sb.WriteString("\n" + body + "\n\n")
+	}
+
 	if vcsStatus := detectVCSStatus(); vcsStatus != "" {
 		sb.WriteString("## Current Workspace Status:\n```\n")
 		sb.WriteString(vcsStatus)
@@ -3498,24 +3516,6 @@ func formatHandoffSummary(ps *ParsedSession, handoffDir string, globalRules map[
 			sb.WriteString(fmt.Sprintf("- `%s`\n", filepath.Join(handoffDir, "global_rules", filepath.Base(name))))
 		}
 		sb.WriteString("\n")
-	}
-
-	if ps.CompactSummary != "" {
-		sb.WriteString(fmt.Sprintf("## Latest Compaction Checkpoint (after %d turns):\n%s\n\n", ps.PreCompactTurns, ps.CompactSummary))
-	}
-
-	sb.WriteString("## Post-Compaction Dialogue (Active Context Turns):\n\n")
-	turns := ps.PostCompact
-	for _, t := range turns {
-		sb.WriteString(fmt.Sprintf("### [Turn #%d] %s", t.TurnID, t.Role))
-		if t.ToolName != "" {
-			sb.WriteString(fmt.Sprintf(" (`%s`)", t.ToolName))
-		}
-		body := t.Text
-		if t.RawOutput != "" {
-			body = t.RawOutput
-		}
-		sb.WriteString("\n" + body + "\n\n")
 	}
 
 	fullActive := sb.String()
